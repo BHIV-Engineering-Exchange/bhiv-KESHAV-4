@@ -33,6 +33,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request as StarletteRequest
 from starlette.responses import Response
 
+from analyzer.preview import router as preview_router
 import metrics
 from tantra import bucket, core, rajya, sarathi
 from tantra.pipeline import run_tantra_pipeline
@@ -75,6 +76,8 @@ class ContentSizeLimitMiddleware(BaseHTTPMiddleware):
         return response
 
 app.add_middleware(ContentSizeLimitMiddleware)
+app.state.preview_limit = MAX_CONTENT_LENGTH
+app.include_router(preview_router)
 
 
 # ── error handlers ────────────────────────────────────────────────────────────
@@ -90,6 +93,8 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    if request.url.path == "/api/v1/analysis/preview":
+        return JSONResponse({"status": "FAIL", "reason": "INVALID_PREVIEW_INPUT"}, status_code=422)
     return JSONResponse({"status": "FAIL", "reason": "INVALID_JSON", "trace_id": ""}, status_code=400)
 
 
