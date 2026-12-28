@@ -2,6 +2,38 @@
 
 Deterministic dependency intelligence layer — TANTRA contract compliant.
 
+## Live integrations
+
+Use `POST /api/v1/analysis/preview` for advisory analysis without external calls.
+For actionable results, `/analyze` sends the analysis to Sarathi, validates the
+matching enforcement decision through RAJYA, then submits to Core and queues a
+Bucket record. The RAJYA aliases also dispatch actions. Do not call both routes
+for the same execution. A healthy live analysis with no recommendation skips dispatch.
+InsightFlow remains independent.
+
+Configure [.env.example](.env.example) before starting the server. The example
+disables live Core and InsightFlow for three-service testing. Without environment
+overrides the Python adapters default to live calls including Core and InsightFlow.
+Use Compose with a populated .env or export variables before starting Python.
+Remove stale Render URL overrides from deployment secrets. RAJYA and Bucket use
+the supplied HTTP addresses, so keep this traffic on a trusted network.
+
+* Sarathi receives POST at `https://sarathi.blackholeinfiverse.com/v1/keshav/enforce`.
+* RAJYA receives POST at `http://163.128.209.18:8015/api/v1/rajya/validate`.
+* Bucket uses `http://163.128.209.18:8012/bucket`. Chain state, artifact append and
+  read-back follow the Sovereign Core protocol. Records identify KESHAV as the source.
+* Live Sarathi and RAJYA errors stop dispatch. Disable both and Core together
+  for local simulation. Disable Bucket and InsightFlow too for offline tests.
+
+The API returns `X-Bucket-Delivery: pending` and `X-Bucket-Artifact-Id` after
+durable enqueue. The worker checks the chain head, appends and compares the
+record returned by `GET /bucket/artifact/{artifact_id}` with the submitted artifact.
+Check logs for `Bucket verified` with that ID. Retries reuse the original ID and
+target without invoking Core again. Preserve the SQLite file at
+`BUCKET_OUTBOX_PATH` (default `.keshav/bucket.sqlite3`) across restarts.
+Compose mounts a named volume. Standalone scripts attempt delivery inline.
+Running `python test_bucket_live.py` creates a permanent synthetic record.
+
 ## Quick start
 
 ```bash

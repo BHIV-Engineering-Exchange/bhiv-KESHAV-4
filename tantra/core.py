@@ -22,7 +22,7 @@ CORE_LIVE_INTEGRATION = (
     os.environ.get("CORE_LIVE_INTEGRATION", "true").lower() == "true"
 )
 CORE_STRICT_MODE = (
-    os.environ.get("CORE_STRICT_MODE", "false").lower() == "true"
+    os.environ.get("CORE_STRICT_MODE", "true").lower() == "true"
 )
 
 

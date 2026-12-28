@@ -3,7 +3,8 @@ import logging
 import time
 
 from analyzer.analyze_blockage import analyze_and_recommend
-from tantra import bucket, core, insightflow, rajya, sarathi
+from tantra import insightflow
+from tantra.pipeline import dispatch
 
 # Configure logging to suppress noisy external libraries, but keep our errors visible
 logging.basicConfig(level=logging.WARNING)
@@ -53,58 +54,16 @@ def run_live_demo():
 
     # 3. InsightFlow (Background Observability)
     print_header("InsightFlow (Live Observability Stream)")
-    print(f"[>] Asynchronously streaming event to: https://bhiv-6.onrender.com/api/v1/flow/events")
+    print(f"[>] Asynchronously streaming event to: {insightflow.INSIGHTFLOW_EXTERNAL_URL}")
     insightflow.emit(keshav_output)
     print("[+] Emit triggered in background daemon thread. Pipeline continuing immediately!")
 
 
-    # 4. RAJYA (Validation)
-    print_header("RAJYA (Live External Validation Checkpoint)")
-    print(f"[>] Hitting External API: text-risk-scoring-service.onrender.com...")
-    try:
-        rajya_output = rajya.consume(keshav_output, input_data["trace_id"])
-        print_payload("RAJYA APPROVED (Unmutated Passthrough)", rajya_output)
-    except Exception as e:
-        print(f"\n[!] Pipeline stopped: RAJYA validation failed: {e}")
-        return
-
-
-    # 5. Sarathi (Enforcement)
-    print_header("Sarathi (Live External Enforcement)")
-    print(f"[>] Hitting External API: https://sarathi-9n5g.onrender.com/v1/keshav/enforce...")
-    try:
-        sarathi_output = sarathi.enforce(rajya_output)
-        print_payload("SARATHI ENFORCEMENT RECORD", sarathi_output)
-    except Exception as e:
-        print(f"\n[!] Pipeline stopped: Sarathi enforcement failed: {e}")
-        return
-
-
-    # 6. Core (Execution)
-    print_header("Core (Live External Execution)")
-    print(f"[>] Hitting External API: http://163.128.209.18:8004/execute_task...")
-    try:
-        core_output = core.execute(sarathi_output)
-        print_payload("CORE EXECUTION RESULT", core_output)
-    except Exception as e:
-        print(f"\n[!] Pipeline stopped: Core execution failed: {e}")
-        return
-
-
-    # 7. Bucket (Storage Log)
-    print_header("Bucket (Live External Storage & Hash Chaining)")
-    print(f"[>] Hitting External API: https://bhiv-bucket-i1l6.onrender.com/bucket/artifact...")
-    try:
-        bucket.write(core_output, keshav_output)
-        print("\n[+] Execution Artifact securely stored in the Bucket!")
-        print(f"[~] Current Bucket Hash Chain Head: {bucket._CURRENT_PARENT_HASH}")
-    except Exception as e:
-        print(f"\n[!] Pipeline stopped: Bucket write failed: {e}")
-        return
-
-    print("\n" + "*"*60)
-    print(" [*] DEMO COMPLETE: 100% DISTRIBUTED EXECUTION SUCCESSFUL! [*]")
-    print("*"*60 + "\n")
+    print_header("Sarathi, RAJYA, Core and Bucket")
+    approved, enforcement, result = dispatch(keshav_output, input_data["trace_id"])
+    print_payload("Sarathi", enforcement)
+    print_payload("RAJYA validated analysis", approved)
+    print_payload("Core and Bucket delivery", result)
 
 
 if __name__ == "__main__":

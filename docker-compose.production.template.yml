@@ -10,6 +10,9 @@ services:
     environment:
       - HOST=0.0.0.0
       - PORT=5000
+      - BUCKET_OUTBOX_PATH=/home/keshav/outbox/bucket.sqlite3
+    volumes:
+      - keshav_outbox:/home/keshav/outbox
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
       interval: 15s
@@ -27,3 +30,6 @@ services:
 networks:
   keshav_network:
     driver: bridge
+
+volumes:
+  keshav_outbox:

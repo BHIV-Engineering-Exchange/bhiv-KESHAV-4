@@ -1,14 +1,4 @@
-"""
-TANTRA Pipeline — Full chain execution
-
-SETU/Input → KESHAV → RAJYA → Sarathi → Core → Bucket
-
-Rules:
-- trace_id must be identical across all layers
-- Fail-closed: any layer failure stops the chain; no write to Bucket
-- InsightFlow is read-only observability; never mutates output
-- Zero transformation between layers
-"""
+"""Live dispatch validates Sarathi enforcement through RAJYA before Core and Bucket."""
 
 from analyzer.analyze_blockage import analyze_and_recommend
 
@@ -41,26 +31,14 @@ def run_tantra_pipeline(input_data: dict) -> dict:
     if keshav_output.get("status") == "FAIL":
         return _fail(trace_id, keshav_output, "KESHAV returned FAIL")
 
-    # ── RAJYA ─────────────────────────────────────────────────────────────────
+    if not keshav_output["resolution_signal"] and rajya.RAJYA_LIVE_VALIDATION:
+        return {"trace_id": trace_id, "status": "OK", "keshav_output": keshav_output,
+                "rajya_output": None, "sarathi_output": None, "core_output": None, "error": None}
+
     try:
-        rajya_output = rajya.consume(keshav_output, trace_id)
+        rajya_output, sarathi_output, core_output = dispatch(keshav_output, trace_id)
     except Exception as exc:
         return _fail(trace_id, keshav_output, str(exc))
-
-    # ── Sarathi ───────────────────────────────────────────────────────────────
-    try:
-        sarathi_output = sarathi.enforce(rajya_output)
-    except Exception as exc:
-        return _fail(trace_id, keshav_output, str(exc))
-
-    # ── Core ──────────────────────────────────────────────────────────────────
-    try:
-        core_output = core.execute(sarathi_output)
-    except Exception as exc:
-        return _fail(trace_id, keshav_output, str(exc))
-
-    # ── Bucket ────────────────────────────────────────────────────────────────
-    bucket.write(core_output, keshav_output)
 
     return {
         "trace_id": trace_id,
@@ -83,3 +61,26 @@ def _fail(trace_id: str, keshav_output: dict, error: str) -> dict:
         "core_output": None,
         "error": error,
     }
+
+
+def dispatch(output: dict, trace_id: str) -> tuple[dict, dict, dict]:
+    """Live RAJYA validates a real Sarathi decision before Core submission."""
+    if output.get("status") == "FAIL" or not trace_id or output.get("trace_id") != trace_id:
+        raise ValueError("Invalid analysis or trace")
+    if rajya.RAJYA_LIVE_VALIDATION or sarathi.SARATHI_LIVE_ENFORCEMENT or core.CORE_LIVE_INTEGRATION:
+        if not (rajya.RAJYA_LIVE_VALIDATION and sarathi.SARATHI_LIVE_ENFORCEMENT):
+            raise ValueError("Live dispatch requires both Sarathi and RAJYA")
+        signal = output.get("resolution_signal")
+        if (not output.get("execution_id") or not output.get("root_cause")
+                or signal != f"UNBLOCK_DEPENDENCY:{output['root_cause']}"):
+            raise ValueError("No actionable recommendation")
+        enforcement = sarathi.enforce(output)
+        approved = rajya.consume(output, trace_id, enforcement)
+    else:
+        approved = rajya.consume(output, trace_id)
+        enforcement = sarathi.enforce(approved)
+    result = core.execute(enforcement)
+    delivery = bucket.write(result, output)
+    if delivery:
+        result = {**result, "bucket_delivery": delivery}
+    return approved, enforcement, result

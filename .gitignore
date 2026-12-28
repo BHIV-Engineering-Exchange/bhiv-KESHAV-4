@@ -34,3 +34,5 @@ docker-compose.production.yml
 *~
 .DS_Store
 Thumbs.db
+
+.keshav/

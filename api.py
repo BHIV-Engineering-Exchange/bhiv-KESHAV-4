@@ -35,8 +35,8 @@ from starlette.responses import Response
 
 from analyzer.preview import router as preview_router
 import metrics
-from tantra import bucket, core, rajya, sarathi
-from tantra.pipeline import run_tantra_pipeline
+from tantra.bucket_delivery import lifespan
+from tantra.pipeline import dispatch, run_tantra_pipeline
 
 logging.basicConfig(
     level=logging.INFO,
@@ -47,7 +47,7 @@ logger = logging.getLogger("keshav.api")
 _max_mb = int(os.environ.get("MAX_CONTENT_MB", 1))
 MAX_CONTENT_LENGTH = _max_mb * 1024 * 1024
 
-app = FastAPI(title="KESHAV API", description="FastAPI wrapper for the full TANTRA pipeline")
+app = FastAPI(lifespan=lifespan, title="KESHAV API", description="FastAPI wrapper for the full TANTRA pipeline")
 
 app.add_middleware(
     CORSMiddleware,
@@ -161,7 +161,14 @@ async def analyze(request: Request, payload: Any = Body(
     logger.info("pipeline OK trace_id=%s", trace_id)
     severity = result["keshav_output"].get("severity", "UNKNOWN")
     metrics.record_request_success(start_time, severity, trace_id)
-    return JSONResponse(result["keshav_output"], status_code=200)
+    return JSONResponse(result["keshav_output"], headers=delivery_headers(result["core_output"]))
+
+
+def delivery_headers(core_output: dict | None) -> dict:
+    delivery = (core_output or {}).get("bucket_delivery")
+    if not delivery:
+        return {}
+    return {"X-Bucket-Delivery": delivery["status"], "X-Bucket-Artifact-Id": delivery["artifact_id"]}
 
 
 @app.post("/api/v1/rajya/validate", tags=["TANTRA", "RAJYA"], dependencies=[Depends(check_content_type)])
@@ -186,7 +193,7 @@ async def rajya_validate_endpoint(
     Content-Type: application/json
     Body: KESHAV output contract
 
-    Takes the output of KESHAV as input, consumes it through RAJYA, and passes it to Sarathi.
+    Takes the output of KESHAV as input, checks Sarathi enforcement and RAJYA approval.
     """
     start_time = metrics.record_request_start()
     try:
@@ -219,21 +226,11 @@ async def rajya_validate_endpoint(
     trace_id = str(input_data["trace_id"])
     logger.info("POST /api/v1/rajya/validate trace_id=%s", trace_id)
 
-    def _blocking_execution():
-        # 1. RAJYA directly consumes KESHAV output
-        rajya_out = rajya.consume(input_data, trace_id)
-        # 2. RAJYA's output is passed directly to Sarathi for enforcement
-        sarathi_out = sarathi.enforce(rajya_out)
-        # 3. Finalize execution layer in Core & Bucket
-        core_out = core.execute(sarathi_out)
-        bucket.write(core_out, input_data)
-        return rajya_out, sarathi_out
-
     try:
         # Offload the blocking external network calls to the threadpool
-        rajya_output, sarathi_output = await run_in_threadpool(_blocking_execution)
+        rajya_output, sarathi_output, core_output = await run_in_threadpool(dispatch, input_data, trace_id)
 
-        logger.info("RAJYA -> Sarathi OK trace_id=%s", trace_id)
+        logger.info("Sarathi and RAJYA OK trace_id=%s", trace_id)
         severity = input_data.get("severity", "UNKNOWN")
         metrics.record_request_success(start_time, severity, trace_id)
 
@@ -243,9 +240,10 @@ async def rajya_validate_endpoint(
                 "trace_id": trace_id,
                 "rajya_output": rajya_output,
                 "sarathi_output": sarathi_output,
-                "message": "KESHAV output successfully consumed by RAJYA and passed to Sarathi.",
+                "message": "Sarathi and RAJYA processing completed.",
             },
             status_code=200,
+            headers=delivery_headers(core_output),
         )
     except ValueError as exc:
         logger.warning("RAJYA/Sarathi contract violation trace_id=%s: %s", trace_id, exc)

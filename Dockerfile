@@ -41,7 +41,9 @@ COPY --chown=keshav:keshav tantra/ ./tantra/
 COPY --chown=keshav:keshav api.py metrics.py pyproject.toml ./
 
 # Switch to non-root user
-USER keshav 
+USER keshav
+RUN mkdir -p /home/keshav/outbox
+ENV BUCKET_OUTBOX_PATH=/home/keshav/outbox/bucket.sqlite3
 
 # Expose port
 EXPOSE 5000
