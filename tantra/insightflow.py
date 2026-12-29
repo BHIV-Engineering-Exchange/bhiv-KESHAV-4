@@ -6,14 +6,17 @@ Never mutates core output. Exposes traces, failures, and execution visibility.
 Thread-safe: event list mutations are protected by a lock.
 Bounded: retains at most MAX_EVENTS entries (oldest evicted first).
 
-Streams live telemetry securely via an external API utilizing W3C Trace Context headers.
+Streams live telemetry securely via an external API with verified ingestion receipts.
 """
 
-import hashlib
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+from uuid import uuid4
 import json
 import logging
 import os
 import threading
+import urllib.error
 import urllib.request
 from typing import Any
 
@@ -21,14 +24,11 @@ logger = logging.getLogger("insightflow")
 
 MAX_EVENTS = 10_000
 
-INSIGHTFLOW_API_KEY = os.environ.get(
-    "INSIGHTFLOW_API_KEY", "vijay_insightflow_10c5cbe7831071d120a52db97695fdb6"
-)
-INSIGHTFLOW_REGISTRY_ID = os.environ.get(
-    "INSIGHTFLOW_REGISTRY_ID", "BHIV-DS-GOVERNANCE-CONTRADICTION-AUDITS-001"
-)
-INSIGHTFLOW_EXTERNAL_URL = os.environ.get(
-    "INSIGHTFLOW_EXTERNAL_URL", "https://bhiv-6.onrender.com/api/v1/flow/events"
+INSIGHTFLOW_TOKEN = os.getenv("INSIGHTFLOW_TOKEN", "").strip()
+INSIGHT_CLIENT_ID = os.getenv("INSIGHT_CLIENT_ID", "").strip()
+INSIGHTFLOW_EXTERNAL_URL = os.getenv(
+    "INSIGHTFLOW_EXTERNAL_URL",
+    "https://niyantrankendra.blackholeinfiverse.com/api/insightflow/telemetry/ingest",
 )
 INSIGHTFLOW_LIVE_INTEGRATION = (
     os.environ.get("INSIGHTFLOW_LIVE_INTEGRATION", "true").lower() == "true"
@@ -38,52 +38,67 @@ _events: list[dict[str, Any]] = []
 _lock = threading.Lock()
 
 
-def _generate_w3c_traceparent(raw_trace_id: str) -> tuple[str, str]:
-    """
-    Hashes the raw_trace_id into a W3C compliant 32-character hex string.
-    Returns a tuple of (compliant_hex_trace_id, traceparent_header_string).
-    """
-    hashed_trace = hashlib.md5(raw_trace_id.encode("utf-8")).hexdigest()
-    # W3C Format: version(00) - trace_id(32 hex) - span_id(16 hex) - flags(01)
-    # Using a dummy span_id for now as InsightFlow primary matching focuses on trace_id
-    traceparent = f"00-{hashed_trace}-0000000000000001-01"
-    return hashed_trace, traceparent
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
 
 
-def _stream_to_insightflow_async(event: dict[str, Any]) -> None:
-    """
-    Fire-and-forget background worker to push observability event over HTTP.
-    """
-    raw_trace_id = event.get("trace_id", "")
-    if not raw_trace_id:
-        return
-        
-    hashed_trace, traceparent = _generate_w3c_traceparent(raw_trace_id)
-    
-    # Mutate a copy for the network payload to fulfill strict external contracts
-    payload = event.copy()
-    payload["original_trace_id"] = raw_trace_id
-    payload["trace_id"] = hashed_trace
-    payload["registry_id"] = INSIGHTFLOW_REGISTRY_ID
+def send(event: dict[str, Any]) -> dict:
+    """Send analysis telemetry only. A receipt does not assert Core execution."""
+    if not INSIGHTFLOW_LIVE_INTEGRATION:
+        raise RuntimeError("InsightFlow disabled")
+    if not INSIGHT_CLIENT_ID or not INSIGHTFLOW_TOKEN:
+        raise RuntimeError("Set INSIGHT_CLIENT_ID and INSIGHTFLOW_TOKEN")
+    if urlsplit(INSIGHTFLOW_EXTERNAL_URL).scheme != "https":
+        raise ValueError("InsightFlow ingestion requires HTTPS")
 
-    req = urllib.request.Request(
-        INSIGHTFLOW_EXTERNAL_URL,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "X-API-Key": INSIGHTFLOW_API_KEY,
-            "traceparent": traceparent,
-        },
-        method="POST"
+    failed = event["type"] == "FAILURE"
+    decision = "ANALYSIS_FAILED" if failed else (
+        "BLOCKED" if event.get("root_cause") else "CLEAR"
     )
+    payload = {
+        "event_type": "keshav_analysis",
+        "decision_id": event.get("execution_id") or str(uuid4()),
+        "client_id": INSIGHT_CLIENT_ID,
+        "decision": decision,
+        "timestamp": event.get("timestamp") or datetime.now(timezone.utc).isoformat(),
+        "trace_id": event.get("trace_id") or None,
+        "execution_id": event.get("execution_id"),
+        "reason": event.get("reason") if failed else json.dumps({
+            key: event.get(key) for key in
+            ("root_cause", "resolution_signal", "impact_score", "severity")
+        }, sort_keys=True),
+    }
+    req = urllib.request.Request(
+        INSIGHTFLOW_EXTERNAL_URL, data=json.dumps(payload, allow_nan=False).encode(),
+        headers={"Content-Type": "application/json", "X-Insight-Token": INSIGHTFLOW_TOKEN},
+        method="POST",
+    )
+    with urllib.request.build_opener(NoRedirect).open(req, timeout=10) as response:
+        receipt = json.load(response)
+        if (response.status != 200 or not isinstance(receipt, dict)
+                or receipt.get("status") != "ingested"
+                or receipt.get("decision_id") != payload["decision_id"]
+                or not isinstance(receipt.get("audit_id"), str)
+                or not receipt["audit_id"].strip()):
+            raise ValueError("Invalid InsightFlow receipt")
+    return receipt
 
+
+_slots = threading.BoundedSemaphore(8)
+
+
+def _stream_to_insightflow_async(event):
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = resp.read().decode("utf-8")
-            logger.info("External InsightFlow Emit OK: %s", data)
+        receipt = send(event)
+        logger.info("InsightFlow ingested decision=%s audit=%s",
+                    receipt["decision_id"], receipt["audit_id"])
+    except urllib.error.HTTPError as exc:
+        logger.warning("InsightFlow ingestion failed HTTP %s", exc.code)
     except Exception as exc:
-        # We silently swallow network failures on observability to avoid blocking execution!
-        logger.debug("Background observability stream failed: %s", exc)
+        logger.warning("InsightFlow unconfirmed (%s)", type(exc).__name__)
+    finally:
+        _slots.release()
 
 
 def emit(keshav_output: dict[str, Any]) -> None:
@@ -113,14 +128,22 @@ def emit(keshav_output: dict[str, Any]) -> None:
         if len(_events) >= MAX_EVENTS:
             _events.pop(0)
         _events.append(event)
-        
-    if INSIGHTFLOW_LIVE_INTEGRATION and INSIGHTFLOW_EXTERNAL_URL:
-        # Fire-and-Forget asynchronously so we never block KESHAV
-        threading.Thread(
-            target=_stream_to_insightflow_async, 
-            args=(event,), 
-            daemon=True
-        ).start()
+
+    if not INSIGHTFLOW_LIVE_INTEGRATION:
+        return
+    if not INSIGHT_CLIENT_ID or not INSIGHTFLOW_TOKEN:
+        logger.warning("InsightFlow local only: missing INSIGHT_CLIENT_ID or INSIGHTFLOW_TOKEN")
+        return
+    if not _slots.acquire(blocking=False):
+        logger.warning("InsightFlow local only: delivery workers busy")
+        return
+    snapshot = dict(event, execution_id=keshav_output.get("execution_id"),
+                    timestamp=keshav_output.get("timestamp"))
+    try:
+        threading.Thread(target=_stream_to_insightflow_async, args=(snapshot,), daemon=True).start()
+    except RuntimeError:
+        _slots.release()
+        logger.warning("InsightFlow worker unavailable")
 
 
 def get_events() -> list[dict]:

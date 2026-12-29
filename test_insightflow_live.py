@@ -1,22 +1,17 @@
-import logging
-import time
-from tantra import insightflow
+"""Explicit, synchronous telemetry smoke test without Core or Bucket calls."""
+from uuid import uuid4
 
-logging.basicConfig(level=logging.INFO)
 
-print("Starting live InsightFlow test...")
+if __name__ == "__main__":
+    from dotenv import load_dotenv
 
-keshav_output = {
-    "trace_id": "test-insight-async-01",
-    "root_cause": "T1",
-    "impact_score": 5,
-    "severity": "MEDIUM",
-    "resolution_signal": "UNBLOCK_DEPENDENCY:T1"
-}
+    load_dotenv()
+    from tantra.insightflow import send
 
-print("\n--- Triggering Emit ---")
-insightflow.emit(keshav_output)
-
-# Wait a few seconds for the daemon thread to finish the HTTP request
-time.sleep(3)
-print("\nSuccess! Check logs above for the 'External InsightFlow Emit OK' message.")
+    key = "keshav-smoke-" + uuid4().hex
+    try:
+        receipt = send({"type": "EXECUTION", "execution_id": key, "trace_id": key,
+                        "root_cause": None, "impact_score": 0, "severity": "LOW"})
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise SystemExit(f"InsightFlow unconfirmed: {exc}") from exc
+    print("Verified decision", key, "audit", receipt["audit_id"])

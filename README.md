@@ -12,7 +12,7 @@ for the same execution. A healthy live analysis with no recommendation skips dis
 InsightFlow remains independent.
 
 Configure [.env.example](.env.example) before starting the server. The example
-disables live Core and InsightFlow for three-service testing. Without environment
+disables live Core. InsightFlow needs its registered credentials. Without environment
 overrides the Python adapters default to live calls including Core and InsightFlow.
 Use Compose with a populated .env or export variables before starting Python.
 Remove stale Render URL overrides from deployment secrets. RAJYA and Bucket use
@@ -180,3 +180,17 @@ The KESHAV backend is configured with CORS to accept cross-origin requests from 
 **Operational Handover:**
 - `OPERATIONAL_HANDOVER.md` — Complete stewardship package for Blackhole Infiverse (blackholeinfiverse106@gmail.com)
 - `MAINTAINER_FAQ.md` — 50 Q&A for incoming maintainers
+
+## InsightFlow telemetry
+
+The service health URL is `http://163.128.209.18:8122/health`. Send credentials only
+to the HTTPS ingestion gateway in .env.example. Configure INSIGHT_CLIENT_ID and
+INSIGHTFLOW_TOKEN for KESHAV in the process environment or Compose .env, then restart.
+For local Python with python-dotenv installed use `python -m uvicorn api:app --env-file .env --port 5000`.
+Run `python test_insightflow_live.py` for one synthetic analysis receipt.
+
+The pipeline emits keshav_analysis before enforcement. BLOCKED, CLEAR and
+ANALYSIS_FAILED describe analysis only. Preview remains isolated. Eight concurrent
+background sends are allowed. Missing credentials, saturation or failed ingestion
+leave local events only. No durable retry. A successful receipt must match the
+decision ID and carry a nonempty audit ID.
